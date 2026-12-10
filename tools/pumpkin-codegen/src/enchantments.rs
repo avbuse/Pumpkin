@@ -1,12 +1,12 @@
 use std::{collections::BTreeMap, fs};
 
+use crate::loot_table::Generator as LootConditionGenerator;
 use heck::{ToPascalCase, ToShoutySnakeCase};
-use proc_macro2::{Span, TokenStream};
+use proc_macro2::TokenStream;
 use pumpkin_util::text::TextComponent;
 use pumpkin_util::text::TextContent::Translate;
 use quote::{format_ident, quote};
 use serde::Deserialize;
-use syn::LitStr;
 
 /// Raw deserialization shape for a single enchantment entry from `enchantment/*.json`.
 #[derive(Deserialize)]
@@ -766,7 +766,25 @@ fn parse_conditional_entity_effects(val: Option<&serde_json::Value>) -> TokenStr
     quote! { &[#(#effects),*] }
 }
 
-fn parse_targeted_conditional_entity_effects(val: Option<&serde_json::Value>) -> TokenStream {
+fn parse_requirements(
+    item: &serde_json::Value,
+    generator: &mut LootConditionGenerator,
+) -> TokenStream {
+    item.get("requirements").map_or_else(
+        || quote! { None },
+        |requirements| {
+            let condition = pumpkin_util::loot_table::parser::parse_condition(requirements)
+                .expect("unsupported enchantment requirement");
+            let condition = generator.condition(&condition);
+            quote! { Some(#condition) }
+        },
+    )
+}
+
+fn parse_targeted_conditional_entity_effects(
+    val: Option<&serde_json::Value>,
+    generator: &mut LootConditionGenerator,
+) -> TokenStream {
     let effects: Vec<TokenStream> = val
         .and_then(|v| v.as_array())
         .map(|arr| {
@@ -790,11 +808,13 @@ fn parse_targeted_conditional_entity_effects(val: Option<&serde_json::Value>) ->
                         Some("victim") => quote! { Some(EnchantmentTarget::Victim) },
                         _ => quote! { None },
                     };
+                    let requirements = parse_requirements(item, generator);
                     quote! {
                         TargetedConditionalEffect {
                             enchanted: #enchanted,
                             affected: #affected,
                             effect: #eff_tokens,
+                            requirements: #requirements,
                         }
                     }
                 })
@@ -820,7 +840,10 @@ fn parse_conditional_value_effects(val: Option<&serde_json::Value>) -> TokenStre
     quote! { &[#(#effects),*] }
 }
 
-fn parse_targeted_conditional_value_effects(val: Option<&serde_json::Value>) -> TokenStream {
+fn parse_targeted_conditional_value_effects(
+    val: Option<&serde_json::Value>,
+    generator: &mut LootConditionGenerator,
+) -> TokenStream {
     let effects: Vec<TokenStream> = val
         .and_then(|v| v.as_array())
         .map(|arr| {
@@ -844,11 +867,13 @@ fn parse_targeted_conditional_value_effects(val: Option<&serde_json::Value>) -> 
                         Some("victim") => quote! { Some(EnchantmentTarget::Victim) },
                         _ => quote! { None },
                     };
+                    let requirements = parse_requirements(item, generator);
                     quote! {
                         TargetedConditionalEffect {
                             enchanted: #enchanted,
                             affected: #affected,
                             effect: #eff_tokens,
+                            requirements: #requirements,
                         }
                     }
                 })
@@ -998,57 +1023,6 @@ fn parse_single_replace_disk_predicate(v: &serde_json::Value) -> TokenStream {
     }
 }
 
-fn parse_attribute_effects(val: Option<&serde_json::Value>) -> TokenStream {
-    let effects: Vec<TokenStream> = val
-        .and_then(|v| v.as_array())
-        .map(|arr| {
-            arr.iter()
-                .map(|item| {
-                    let obj = item.as_object().expect("attribute effect");
-                    let id = LitStr::new(
-                        obj.get("id")
-                            .and_then(|id| id.as_str())
-                            .expect("attribute id"),
-                        Span::call_site(),
-                    );
-                    let attribute = obj
-                        .get("attribute")
-                        .and_then(|attribute| attribute.as_str())
-                        .expect("attribute name");
-                    let attribute = format_ident!(
-                        "{}",
-                        attribute
-                            .strip_prefix("minecraft:")
-                            .unwrap_or(attribute)
-                            .to_shouty_snake_case()
-                    );
-                    let operation = match obj
-                        .get("operation")
-                        .and_then(|operation| operation.as_str())
-                        .expect("attribute operation")
-                    {
-                        "add_value" => quote! { Operation::AddValue },
-                        "add_multiplied_base" => quote! { Operation::AddMultipliedBase },
-                        "add_multiplied_total" => quote! { Operation::AddMultipliedTotal },
-                        other => panic!("unknown enchantment attribute operation {other}"),
-                    };
-                    let amount =
-                        parse_level_based_value(obj.get("amount").expect("attribute amount"));
-                    quote! {
-                        EnchantmentAttributeEffect {
-                            id: #id,
-                            attribute: &Attributes::#attribute,
-                            operation: #operation,
-                            amount: #amount,
-                        }
-                    }
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    quote! { &[#(#effects),*] }
-}
-
 fn parse_optional_value_effect(val: Option<&serde_json::Value>) -> TokenStream {
     if let Some(v) = val {
         let eff = v.get("effect").unwrap_or(v);
@@ -1090,6 +1064,7 @@ pub fn build() -> TokenStream {
     let mut all_variants = TokenStream::new();
     let mut name_to_type = TokenStream::new();
     let mut id_to_type = TokenStream::new();
+    let mut requirements_generator = LootConditionGenerator::default();
 
     for (name, enchantment) in enchantments {
         let id = enchantment.id;
@@ -1128,8 +1103,10 @@ pub fn build() -> TokenStream {
         let effects_map = enchantment.effects;
         let projectile_spawned =
             parse_conditional_entity_effects(effects_map.get("minecraft:projectile_spawned"));
-        let post_attack =
-            parse_targeted_conditional_entity_effects(effects_map.get("minecraft:post_attack"));
+        let post_attack = parse_targeted_conditional_entity_effects(
+            effects_map.get("minecraft:post_attack"),
+            &mut requirements_generator,
+        );
         let projectile_count =
             parse_conditional_value_effects(effects_map.get("minecraft:projectile_count"));
         let projectile_spread =
@@ -1145,8 +1122,10 @@ pub fn build() -> TokenStream {
             parse_conditional_value_effects(effects_map.get("minecraft:damage_protection"));
         let hit_block = parse_conditional_entity_effects(effects_map.get("minecraft:hit_block"));
         let item_damage = parse_conditional_value_effects(effects_map.get("minecraft:item_damage"));
-        let equipment_drops =
-            parse_targeted_conditional_value_effects(effects_map.get("minecraft:equipment_drops"));
+        let equipment_drops = parse_targeted_conditional_value_effects(
+            effects_map.get("minecraft:equipment_drops"),
+            &mut requirements_generator,
+        );
         let fishing_time_reduction =
             parse_conditional_value_effects(effects_map.get("minecraft:fishing_time_reduction"));
         let fishing_luck_bonus =
@@ -1171,7 +1150,6 @@ pub fn build() -> TokenStream {
             parse_conditional_entity_effects(effects_map.get("minecraft:location_changed"));
         let prevent_armor_change = effects_map.contains_key("minecraft:prevent_armor_change");
         let prevent_equipment_drop = effects_map.contains_key("minecraft:prevent_equipment_drop");
-        let attributes = parse_attribute_effects(effects_map.get("minecraft:attributes"));
 
         let effects_tokens = quote! {
             EnchantmentEffects {
@@ -1200,7 +1178,6 @@ pub fn build() -> TokenStream {
                 location_changed: #location_changed,
                 prevent_armor_change: #prevent_armor_change,
                 prevent_equipment_drop: #prevent_equipment_drop,
-                attributes: #attributes,
             }
         };
 
@@ -1282,6 +1259,8 @@ pub fn build() -> TokenStream {
         id_to_type.extend(quote! { #id => Some(&Self::#format_name), });
     }
 
+    let requirements_predicates = requirements_generator.predicates;
+
     quote! {
         use crate::item::Item;
         use crate::tag::Enchantment as EnchantmentTag;
@@ -1289,13 +1268,14 @@ pub fn build() -> TokenStream {
         use crate::tag::DamageType as DamageTypeTag;
         use crate::tag::EntityType as EntityTypeTag;
         use crate::tag::{RegistryKey, Tag, Taggable};
-        use crate::attributes::Attributes;
         use crate::data_component_impl::EnchantmentsImpl;
-        use crate::data_component_impl::Operation;
+        use pumpkin_util::loot_table::{LootCondition, LootEntityTarget, LootPredicateValue};
         use pumpkin_util::text::TextComponent;
         use pumpkin_util::text::color::NamedColor;
         use std::hash::{Hash, Hasher};
         use std::slice::Iter;
+
+        #requirements_predicates
 
         #[derive(Clone, Debug, PartialEq)]
         pub enum LevelBasedValue {
@@ -1362,11 +1342,12 @@ pub fn build() -> TokenStream {
             Victim,
         }
 
-        #[derive(Clone, Debug, PartialEq, Eq)]
+        #[derive(Clone, Debug)]
         pub struct TargetedConditionalEffect<T> {
             pub enchanted: Option<EnchantmentTarget>,
             pub affected: Option<EnchantmentTarget>,
             pub effect: T,
+            pub requirements: Option<LootCondition>,
         }
 
         #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1632,16 +1613,6 @@ pub fn build() -> TokenStream {
             }
         }
 
-        /// One `minecraft:attributes` entry. The amount is evaluated at the
-        /// enchantment level and added while the item is in a matching slot.
-        #[derive(Clone, Debug, PartialEq)]
-        pub struct EnchantmentAttributeEffect {
-            pub id: &'static str,
-            pub attribute: &'static Attributes,
-            pub operation: Operation,
-            pub amount: LevelBasedValue,
-        }
-
         #[derive(Clone, Debug)]
         pub struct EnchantmentEffects {
             pub projectile_spawned: &'static [ConditionalEffect<EnchantmentEntityEffect>],
@@ -1669,7 +1640,6 @@ pub fn build() -> TokenStream {
             pub location_changed: &'static [ConditionalEffect<EnchantmentEntityEffect>],
             pub prevent_armor_change: bool,
             pub prevent_equipment_drop: bool,
-            pub attributes: &'static [EnchantmentAttributeEffect],
         }
 
         pub struct Enchantment {
