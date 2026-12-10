@@ -207,15 +207,14 @@ fn block_state_palette_tag(id: BlockStateId) -> pumpkin_nbt::tag::NbtTag {
 
     let mut compound = NbtCompound::new();
     compound.put_string("id", name);
-    if let Some(properties) = block.properties(id) {
-        let props = properties.to_props();
-        if !props.is_empty() {
-            let mut props_compound = NbtCompound::new();
-            for (key, value) in props {
-                props_compound.put_string(key, value.to_string());
-            }
-            compound.put_compound("properties", props_compound);
-        }
+    let mut props_compound = NbtCompound::new();
+    let mut any_property = false;
+    for property in block.property_values(id) {
+        any_property = true;
+        props_compound.put_string(property.key_str(), property.value_str().to_string());
+    }
+    if any_property {
+        compound.put_compound("properties", props_compound);
     }
     NbtTag::Compound(compound)
 }
@@ -1790,13 +1789,18 @@ mod tests {
     }
 
     fn east_oak_stairs() -> BlockStateId {
-        Block::OAK_STAIRS
-            .from_properties(&[
-                ("facing", "east"),
-                ("half", "bottom"),
-                ("shape", "straight"),
-                ("waterlogged", "false"),
-            ])
+        Block::OAK_STAIRS.from_properties(&[
+            pumpkin_data::block_properties::Property::Facing(
+                pumpkin_data::block_properties::Facing::East,
+            ),
+            pumpkin_data::block_properties::Property::Half(
+                pumpkin_data::block_properties::Half::Bottom,
+            ),
+            pumpkin_data::block_properties::Property::StairsShape(
+                pumpkin_data::block_properties::StairsShape::Straight,
+            ),
+            pumpkin_data::block_properties::Property::Waterlogged(false),
+        ])
             .to_state_id(&Block::OAK_STAIRS)
     }
 
