@@ -1,15 +1,15 @@
 use crate::block::registry::BlockActionResult;
 use crate::entity::player::Player;
-use crate::item::items::{blocking_item_use_intent, emit_block_change};
 use crate::item::{ItemBehaviour, ItemMetadata};
 use crate::server::Server;
 use pumpkin_data::BlockDirection;
-use pumpkin_data::block_transformer::{DropStrategy, HOE};
+use pumpkin_data::block_transformer::DropStrategy;
+use pumpkin_data::data_component_impl::BlockTransformerImpl;
+use pumpkin_data::game_event::GameEvent;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::sound::SoundCategory;
 use pumpkin_data::{Block, tag};
 use pumpkin_util::GameMode;
-use pumpkin_util::Hand;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_world::world::BlockFlags;
@@ -23,7 +23,7 @@ impl ItemMetadata for HoeItem {
 }
 
 impl ItemBehaviour for HoeItem {
-    fn use_on_block_with_hand(
+    fn use_on_block(
         &self,
         item: &mut ItemStack,
         player: &Player,
@@ -32,16 +32,13 @@ impl ItemBehaviour for HoeItem {
         _cursor_pos: Vector3<f32>,
         block: &Block,
         _server: &Server,
-        hand: Hand,
     ) -> BlockActionResult {
-        // Adventure mode clears mayBuild, so tilling does not run.
-        if !player.may_build() {
+        let Some(transformer) = item
+            .get_data_component::<BlockTransformerImpl>()
+            .and_then(BlockTransformerImpl::get_transformer)
+        else {
             return BlockActionResult::Pass;
-        }
-        // Main hand plus a shield in the off hand raises the shield instead of tilling.
-        if blocking_item_use_intent(player, hand) {
-            return BlockActionResult::Pass;
-        }
+        };
 
         let world = player.world();
         let get_block = |dx: i8, dy: i8, dz: i8| {
@@ -50,7 +47,7 @@ impl ItemBehaviour for HoeItem {
         };
 
         if let Some(result) =
-            HOE.transform(block, world.get_block_state_id(&location), face, &get_block)
+            transformer.transform(block, world.get_block_state_id(&location), face, &get_block)
         {
             if let Some(sound) = result.entry.sound {
                 world.play_sound(sound, SoundCategory::Blocks, &location.to_f64());
@@ -60,13 +57,19 @@ impl ItemBehaviour for HoeItem {
             }
 
             world.set_block_state(&location, result.new_state_id, BlockFlags::NOTIFY_ALL);
-            emit_block_change(&world, location);
+            world.emit_game_event(GameEvent::BlockChange.name(), location.to_f64());
 
             if let Some(loot_key) = result.entry.loot
                 && let Some(loot_table) = world.get_loot_table(loot_key)
             {
                 let seed = rand::random::<i64>();
-                let drops = loot_table.generate_loot(seed);
+                let drops = loot_table.generate_loot_with_context(
+                    seed,
+                    &crate::world::loot::LootContextParameters {
+                        world: Some(&world),
+                        ..Default::default()
+                    },
+                );
                 for drop_stack in drops {
                     if result.entry.drop_strategy == Some(DropStrategy::ClickedFace) {
                         world.drop_stack_from_face(&location, face, drop_stack);
@@ -82,6 +85,27 @@ impl ItemBehaviour for HoeItem {
             return BlockActionResult::Success;
         }
         BlockActionResult::Pass
+    }
+
+
+    fn use_on_block_with_hand(
+        &self,
+        item: &mut ItemStack,
+        player: &Player,
+        location: BlockPos,
+        face: BlockDirection,
+        cursor_pos: Vector3<f32>,
+        block: &Block,
+        server: &Server,
+        hand: pumpkin_util::Hand,
+    ) -> BlockActionResult {
+        // Adventure mode clears mayBuild. A shield in the off hand raises instead of using the tool.
+        if !player.may_build()
+            || crate::item::items::blocking_item_use_intent(player, hand)
+        {
+            return BlockActionResult::Pass;
+        }
+        self.use_on_block(item, player, location, face, cursor_pos, block, server)
     }
 
     fn as_any(&self) -> &dyn std::any::Any {
