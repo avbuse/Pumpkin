@@ -1,5 +1,9 @@
+use super::{AccessorExt, run_blocking};
+use crate::LockIgnorePoison;
+use crate::pumpkin::plugin::world::HostEntityWithStore;
+
 use std::sync::Arc;
-use wasmtime::component::{Access, HasSelf, Resource};
+use wasmtime::component::{Accessor, HasSelf, Resource};
 
 use pumpkin_util::math::vector3::Vector3;
 
@@ -28,16 +32,6 @@ use pumpkin_wasm_host_common::state::PluginHostState;
 impl Host for PluginHostState {}
 impl entity_types::Host for PluginHostState {}
 
-fn active_plugin(
-    state: &PluginHostState,
-) -> wasmtime::Result<Arc<pumpkin_wasm_host_common::plugin::WasmPlugin>> {
-    state
-        .plugin
-        .as_ref()
-        .and_then(std::sync::Weak::upgrade)
-        .ok_or_else(|| wasmtime::Error::msg("Plugin instance not available"))
-}
-
 const fn map_entity_pose(pose: InternalEntityPose) -> EntityPose {
     match pose {
         InternalEntityPose::Standing => EntityPose::Standing,
@@ -58,6 +52,29 @@ const fn map_entity_pose(pose: InternalEntityPose) -> EntityPose {
         InternalEntityPose::Sliding => EntityPose::Sliding,
         InternalEntityPose::Shooting => EntityPose::Shooting,
         InternalEntityPose::Inhaling => EntityPose::Inhaling,
+    }
+}
+
+const fn from_wit_entity_pose(pose: EntityPose) -> InternalEntityPose {
+    match pose {
+        EntityPose::Standing => InternalEntityPose::Standing,
+        EntityPose::FallFlying => InternalEntityPose::FallFlying,
+        EntityPose::Sleeping => InternalEntityPose::Sleeping,
+        EntityPose::Swimming => InternalEntityPose::Swimming,
+        EntityPose::SpinAttack => InternalEntityPose::SpinAttack,
+        EntityPose::Crouching => InternalEntityPose::Crouching,
+        EntityPose::LongJumping => InternalEntityPose::LongJumping,
+        EntityPose::Dying => InternalEntityPose::Dying,
+        EntityPose::Croaking => InternalEntityPose::Croaking,
+        EntityPose::UsingTongue => InternalEntityPose::UsingTongue,
+        EntityPose::Sitting => InternalEntityPose::Sitting,
+        EntityPose::Roaring => InternalEntityPose::Roaring,
+        EntityPose::Sniffing => InternalEntityPose::Sniffing,
+        EntityPose::Emerging => InternalEntityPose::Emerging,
+        EntityPose::Digging => InternalEntityPose::Digging,
+        EntityPose::Sliding => InternalEntityPose::Sliding,
+        EntityPose::Shooting => InternalEntityPose::Shooting,
+        EntityPose::Inhaling => InternalEntityPose::Inhaling,
     }
 }
 
@@ -249,7 +266,7 @@ impl HostEntity for PluginHostState {
     ) -> wasmtime::Result<()> {
         let text = self.take(name)?;
         let entity_base = self.get(&entity)?;
-        entity_base.get_entity().set_custom_name(text);
+        entity_base.set_custom_name(text);
         Ok(())
     }
 
@@ -326,9 +343,7 @@ impl HostEntity for PluginHostState {
 
     fn get_fall_distance(&mut self, entity: Resource<Entity>) -> wasmtime::Result<f32> {
         let entity = self.get(&entity)?;
-        Ok(entity
-            .get_living_entity()
-            .map_or(0.0, |living| living.fall_distance.load()))
+        Ok(entity.get_entity().fall_distance.load() as f32)
     }
 
     fn set_fall_distance(
@@ -337,9 +352,7 @@ impl HostEntity for PluginHostState {
         distance: f32,
     ) -> wasmtime::Result<()> {
         let entity = self.get(&entity)?;
-        if let Some(living) = entity.get_living_entity() {
-            living.fall_distance.store(distance);
-        }
+        entity.get_entity().fall_distance.store(f64::from(distance));
         Ok(())
     }
 
@@ -389,14 +402,23 @@ impl HostEntity for PluginHostState {
             Vector3::new(pos.x + x, pos.y + y, pos.z + z),
         );
         let world = entity.get_entity().world.load_full();
-        let entities = world.get_entities_at_box(&box_range);
+        // Players are kept in their own list, outside the entity query.
+        let mut added = std::collections::HashSet::from([entity.get_entity().entity_id]);
 
         let mut result = Vec::new();
-        for e in entities {
-            // Don't include the entity itself
-            if e.get_entity().entity_id != entity.get_entity().entity_id {
+        for e in world.get_entities_at_box(&box_range) {
+            if added.insert(e.get_entity().entity_id) {
                 result.push(
                     self.add(e)
+                        .map_err(|_| wasmtime::Error::msg("failed to add entity resource"))?,
+                );
+            }
+        }
+        for player in world.get_players_at_box(&box_range) {
+            let player: Arc<dyn pumpkin_core::entity::EntityBase> = player;
+            if added.insert(player.get_entity().entity_id) {
+                result.push(
+                    self.add(player)
                         .map_err(|_| wasmtime::Error::msg("failed to add entity resource"))?,
                 );
             }
@@ -409,13 +431,8 @@ impl HostEntity for PluginHostState {
         entity: Resource<Entity>,
     ) -> wasmtime::Result<Option<Resource<Entity>>> {
         let entity = self.get(&entity)?.clone();
-        let vehicle = entity
-            .get_entity()
-            .vehicle
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(v) = vehicle.as_ref() {
-            Ok(Some(self.add(Arc::clone(v)).map_err(|_| {
+        if let Some(v) = entity.get_entity().get_vehicle() {
+            Ok(Some(self.add(v).map_err(|_| {
                 wasmtime::Error::msg("failed to add entity resource")
             })?))
         } else {
@@ -428,11 +445,7 @@ impl HostEntity for PluginHostState {
         entity: Resource<Entity>,
     ) -> wasmtime::Result<Vec<Resource<Entity>>> {
         let entity = self.get(&entity)?.clone();
-        let passengers = entity
-            .get_entity()
-            .passengers
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let passengers = entity.get_entity().passengers.lock_ignore_poison();
         let mut result = Vec::new();
         for p in passengers.iter() {
             result.push(
@@ -468,11 +481,89 @@ impl HostEntity for PluginHostState {
             .load(std::sync::atomic::Ordering::Relaxed))
     }
 
+    fn is_in_water_or_rain(&mut self, entity: Resource<Entity>) -> wasmtime::Result<bool> {
+        let entity = self.get(&entity)?;
+        Ok(entity.get_entity().is_in_water_or_rain())
+    }
+
+    fn is_valid(&mut self, entity: Resource<Entity>) -> wasmtime::Result<bool> {
+        let entity = self.get(&entity)?;
+        Ok(entity.get_entity().is_alive()
+            && entity
+                .get_living_entity()
+                .is_none_or(|l| !l.dead.load(std::sync::atomic::Ordering::Relaxed)))
+    }
+
+    fn is_dead(&mut self, entity: Resource<Entity>) -> wasmtime::Result<bool> {
+        let entity = self.get(&entity)?;
+        Ok(entity.get_entity().is_removed()
+            || entity
+                .get_living_entity()
+                .is_some_and(|l| l.dead.load(std::sync::atomic::Ordering::Relaxed)))
+    }
+
+    fn get_freeze_ticks(&mut self, entity: Resource<Entity>) -> wasmtime::Result<i32> {
+        let entity = self.get(&entity)?;
+        Ok(entity.get_entity().get_frozen_ticks())
+    }
+
+    fn set_freeze_ticks(&mut self, entity: Resource<Entity>, ticks: i32) -> wasmtime::Result<()> {
+        let entity = self.get(&entity)?;
+        entity.get_entity().set_frozen_ticks(ticks);
+        Ok(())
+    }
+
+    fn get_max_freeze_ticks(&mut self, _entity: Resource<Entity>) -> wasmtime::Result<i32> {
+        Ok(pumpkin_core::entity::Entity::MAX_FROZEN_TICKS)
+    }
+
+    fn is_frozen(&mut self, entity: Resource<Entity>) -> wasmtime::Result<bool> {
+        let entity = self.get(&entity)?;
+        Ok(
+            entity.get_entity().get_frozen_ticks()
+                >= pumpkin_core::entity::Entity::MAX_FROZEN_TICKS,
+        )
+    }
+
+    fn add_scoreboard_tag(
+        &mut self,
+        entity: Resource<Entity>,
+        tag: String,
+    ) -> wasmtime::Result<bool> {
+        let entity = self.get(&entity)?;
+        Ok(entity.get_entity().add_scoreboard_tag(&tag))
+    }
+
+    fn remove_scoreboard_tag(
+        &mut self,
+        entity: Resource<Entity>,
+        tag: String,
+    ) -> wasmtime::Result<bool> {
+        let entity = self.get(&entity)?;
+        Ok(entity.get_entity().remove_scoreboard_tag(&tag))
+    }
+
+    fn get_scoreboard_tags(&mut self, entity: Resource<Entity>) -> wasmtime::Result<Vec<String>> {
+        let entity = self.get(&entity)?;
+        let tags = entity.get_entity().scoreboard_tags.lock_ignore_poison();
+        Ok(tags.iter().cloned().collect())
+    }
+
+    fn has_scoreboard_tag(
+        &mut self,
+        entity: Resource<Entity>,
+        tag: String,
+    ) -> wasmtime::Result<bool> {
+        let entity = self.get(&entity)?;
+        let tags = entity.get_entity().scoreboard_tags.lock_ignore_poison();
+        Ok(tags.contains(&tag))
+    }
+
     fn get_ticks_lived(&mut self, entity: Resource<Entity>) -> wasmtime::Result<i32> {
         let entity = self.get(&entity)?;
         Ok(entity
             .get_entity()
-            .age
+            .tick_count
             .load(std::sync::atomic::Ordering::Relaxed))
     }
 
@@ -480,7 +571,7 @@ impl HostEntity for PluginHostState {
         let entity = self.get(&entity)?;
         entity
             .get_entity()
-            .age
+            .tick_count
             .store(ticks, std::sync::atomic::Ordering::Relaxed);
         Ok(())
     }
@@ -744,154 +835,210 @@ impl HostEntity for PluginHostState {
         Ok(entity.get_mob().is_some())
     }
 
+    fn get_item_stack(
+        &mut self,
+        this: Resource<Entity>,
+    ) -> wasmtime::Result<Option<Resource<crate::pumpkin::plugin::item_stack::ItemStack>>> {
+        let entity = self.get(&this)?;
+        let Some(item_entity) = entity.get_item_entity() else {
+            return Ok(None);
+        };
+        let stack = item_entity.get_item_stack().lock_ignore_poison().clone();
+        if stack.is_empty() {
+            Ok(None)
+        } else {
+            Ok(Some(self.add(Arc::new(tokio::sync::Mutex::new(stack)))?))
+        }
+    }
+
+    fn get_pickup_delay(&mut self, this: Resource<Entity>) -> wasmtime::Result<Option<u32>> {
+        let entity = self.get(&this)?;
+        Ok(entity
+            .get_item_entity()
+            .map(|item_entity| u32::from(item_entity.get_pickup_delay())))
+    }
+
+    fn set_pickup_delay(&mut self, this: Resource<Entity>, ticks: u8) -> wasmtime::Result<bool> {
+        let entity = self.get(&this)?;
+        Ok(entity.get_item_entity().is_some_and(|item_entity| {
+            item_entity.set_pickup_delay(ticks);
+            true
+        }))
+    }
+
+    fn clear_custom_name(&mut self, entity: Resource<Entity>) -> wasmtime::Result<()> {
+        let entity = self.get(&entity)?;
+        entity.get_entity().clear_custom_name();
+        Ok(())
+    }
+
     fn drop(&mut self, rep: Resource<Entity>) -> wasmtime::Result<()> {
         self.drop(rep)
     }
 }
 
-impl crate::pumpkin::plugin::world::HostEntityWithStore<PluginHostState>
-    for HasSelf<PluginHostState>
-{
+async fn teleport_entity(
+    accessor: &Accessor<PluginHostState, HasSelf<PluginHostState>>,
+    entity: Resource<Entity>,
+    pos: Position,
+    yaw: Option<f32>,
+    pitch: Option<f32>,
+    world: Resource<World>,
+) -> wasmtime::Result<()> {
+    let (entity, world) = accessor.with(|mut host| -> wasmtime::Result<_> {
+        let state = host.get();
+        let world = state.take(world)?;
+        let entity = state.get(&entity)?.clone();
+        Ok((entity, world))
+    })?;
+    if entity.get_player().is_none() && !Arc::ptr_eq(&entity.get_entity().world.load(), &world) {
+        return Err(wasmtime::Error::msg(
+            "Cross-world teleport is not supported for non-player entities",
+        ));
+    }
+    let pos = Vector3::new(pos.0, pos.1, pos.2);
+    run_blocking(accessor, move || entity.teleport(pos, yaw, pitch, world)).await
+}
+
+impl HostEntityWithStore<PluginHostState> for HasSelf<PluginHostState> {
     async fn teleport(
-        mut host: Access<'_, PluginHostState, Self>,
+        accessor: &Accessor<PluginHostState, Self>,
         entity: Resource<Entity>,
         pos: Position,
         world: Resource<World>,
     ) -> wasmtime::Result<()> {
-        let (entity, world, plugin) = {
-            let state = host.get();
-            let world = state.take(world)?;
-            let entity = state.get(&entity)?.clone();
-            (entity, world, active_plugin(state)?)
-        };
-        let pos = Vector3::new(pos.0, pos.1, pos.2);
-        plugin
-            .store
-            .pump_blocking(&mut host, move || entity.teleport(pos, None, None, world))
-            .await
+        teleport_entity(accessor, entity, pos, None, None, world).await
+    }
+
+    async fn teleport_with_rotation(
+        accessor: &Accessor<PluginHostState, Self>,
+        entity: Resource<Entity>,
+        pos: Position,
+        yaw: f32,
+        pitch: f32,
+        world: Resource<World>,
+    ) -> wasmtime::Result<()> {
+        teleport_entity(accessor, entity, pos, Some(yaw), Some(pitch), world).await
+    }
+
+    async fn set_pose(
+        accessor: &Accessor<PluginHostState, Self>,
+        entity: Resource<Entity>,
+        pose: EntityPose,
+    ) -> wasmtime::Result<()> {
+        let entity = accessor.get_res(&entity)?;
+        let pose = from_wit_entity_pose(pose);
+        run_blocking(accessor, move || {
+            entity.get_entity().set_pose(pose);
+        })
+        .await
     }
 
     async fn set_swimming(
-        mut host: Access<'_, PluginHostState, Self>,
+        accessor: &Accessor<PluginHostState, Self>,
         entity: Resource<Entity>,
         swimming: bool,
     ) -> wasmtime::Result<()> {
-        let (entity, plugin) = {
-            let state = host.get();
-            (state.get(&entity)?.clone(), active_plugin(state)?)
-        };
-        plugin
-            .store
-            .pump_blocking(&mut host, move || {
-                entity.get_entity().set_swimming(swimming);
-            })
-            .await
+        let entity = accessor.get_res(&entity)?;
+        run_blocking(accessor, move || {
+            entity.get_entity().set_swimming(swimming);
+        })
+        .await
     }
 
     async fn set_vehicle(
-        mut host: Access<'_, PluginHostState, Self>,
+        accessor: &Accessor<PluginHostState, Self>,
         entity: Resource<Entity>,
         vehicle: Option<Resource<Entity>>,
     ) -> wasmtime::Result<()> {
-        let (entity, vehicle, plugin) = {
+        let (entity, vehicle) = accessor.with(|mut host| -> wasmtime::Result<_> {
             let state = host.get();
             let entity = state.get(&entity)?.clone();
             let vehicle = vehicle.map(|vehicle| state.take(vehicle)).transpose()?;
-            (entity, vehicle, active_plugin(state)?)
-        };
-        plugin
-            .store
-            .pump_blocking(&mut host, move || {
-                let current_vehicle = entity
+            Ok((entity, vehicle))
+        })?;
+        run_blocking(accessor, move || {
+            if let Some(current_vehicle) = entity.get_entity().get_vehicle() {
+                current_vehicle
                     .get_entity()
-                    .vehicle
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .clone();
-                if let Some(current_vehicle) = current_vehicle {
-                    current_vehicle
-                        .get_entity()
-                        .remove_passenger(entity.get_entity().entity_id);
-                }
-                if let Some(vehicle) = vehicle {
-                    vehicle
-                        .get_entity()
-                        .add_passenger(Arc::clone(&vehicle), entity);
-                }
-            })
-            .await
+                    .remove_passenger(entity.get_entity().entity_id);
+            }
+            if let Some(vehicle) = vehicle {
+                vehicle
+                    .get_entity()
+                    .add_passenger(Arc::clone(&vehicle), entity);
+            }
+        })
+        .await
     }
 
     async fn add_passenger(
-        mut host: Access<'_, PluginHostState, Self>,
+        accessor: &Accessor<PluginHostState, Self>,
         entity: Resource<Entity>,
         passenger: Resource<Entity>,
     ) -> wasmtime::Result<()> {
-        let (entity, passenger, plugin) = {
+        let (entity, passenger) = accessor.with(|mut host| -> wasmtime::Result<_> {
             let state = host.get();
-            (
-                state.get(&entity)?.clone(),
-                state.take(passenger)?,
-                active_plugin(state)?,
-            )
-        };
-        plugin
-            .store
-            .pump_blocking(&mut host, move || {
-                entity
-                    .get_entity()
-                    .add_passenger(Arc::clone(&entity), passenger);
-            })
-            .await
+            Ok((state.get(&entity)?.clone(), state.take(passenger)?))
+        })?;
+        run_blocking(accessor, move || {
+            entity
+                .get_entity()
+                .add_passenger(Arc::clone(&entity), passenger);
+        })
+        .await
     }
 
     async fn remove_passenger(
-        mut host: Access<'_, PluginHostState, Self>,
+        accessor: &Accessor<PluginHostState, Self>,
         entity: Resource<Entity>,
         passenger: Resource<Entity>,
     ) -> wasmtime::Result<()> {
-        let (entity, passenger_id, plugin) = {
+        let (entity, passenger_id) = accessor.with(|mut host| -> wasmtime::Result<_> {
             let state = host.get();
             let entity = state.get(&entity)?.clone();
             let passenger = state.take(passenger)?;
-            (
-                entity,
-                passenger.get_entity().entity_id,
-                active_plugin(state)?,
-            )
-        };
-        plugin
-            .store
-            .pump_blocking(&mut host, move || {
-                entity.get_entity().remove_passenger(passenger_id);
-            })
-            .await
+            Ok((entity, passenger.get_entity().entity_id))
+        })?;
+        run_blocking(accessor, move || {
+            entity.get_entity().remove_passenger(passenger_id);
+        })
+        .await
     }
 
     async fn eject_passengers(
-        mut host: Access<'_, PluginHostState, Self>,
+        accessor: &Accessor<PluginHostState, Self>,
         entity: Resource<Entity>,
     ) -> wasmtime::Result<()> {
-        let (entity, plugin) = {
-            let state = host.get();
-            (state.get(&entity)?.clone(), active_plugin(state)?)
+        let entity = accessor.get_res(&entity)?;
+        run_blocking(accessor, move || {
+            let passenger_ids: Vec<i32> = entity
+                .get_entity()
+                .passengers
+                .lock_ignore_poison()
+                .iter()
+                .map(|passenger| passenger.get_entity().entity_id)
+                .collect();
+            for passenger_id in passenger_ids {
+                entity.get_entity().remove_passenger(passenger_id);
+            }
+        })
+        .await
+    }
+
+    async fn set_item_stack(
+        accessor: &Accessor<PluginHostState, Self>,
+        this: Resource<Entity>,
+        item: Resource<crate::pumpkin::plugin::item_stack::ItemStack>,
+    ) -> wasmtime::Result<bool> {
+        let stack = accessor.take_res(item)?.lock().await.clone();
+        let entity = accessor.get_res(&this)?;
+        let Some(item_entity) = entity.get_item_entity() else {
+            return Ok(false);
         };
-        plugin
-            .store
-            .pump_blocking(&mut host, move || {
-                let passenger_ids: Vec<i32> = entity
-                    .get_entity()
-                    .passengers
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .iter()
-                    .map(|passenger| passenger.get_entity().entity_id)
-                    .collect();
-                for passenger_id in passenger_ids {
-                    entity.get_entity().remove_passenger(passenger_id);
-                }
-            })
-            .await
+        *item_entity.get_item_stack().lock_ignore_poison() = stack;
+        entity.init_data_tracker();
+        Ok(true)
     }
 }
 
