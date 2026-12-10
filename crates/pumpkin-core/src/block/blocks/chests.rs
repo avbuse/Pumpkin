@@ -732,6 +732,33 @@ impl BlockBehaviour for CopperChestBlock {
     }
 }
 
+/// The block a connected copper chest becomes when the neighbour copper chest changes.
+///
+/// The neighbour's block is copied onto this half, and this half keeps its own facing,
+/// type, and waterlogged value. A single chest, or a neighbour that is not the connected
+/// side, stays as it is.
+#[cfg_attr(not(test), allow(dead_code))]
+fn copper_chest_state_for_neighbor(
+    state_id: BlockStateId,
+    direction: BlockDirection,
+    neighbor_state_id: BlockStateId,
+) -> BlockStateId {
+    let neighbor_block = Block::from_state_id(neighbor_state_id);
+    if !neighbor_block.has_tag(&tag::Block::MINECRAFT_COPPER_CHESTS) {
+        return state_id;
+    }
+    let props = ChestLikeProperties::from_state_id(state_id);
+    let connected = match props.r#type {
+        ChestType::Single => return state_id,
+        ChestType::Left => props.facing.rotate_clockwise(),
+        ChestType::Right => props.facing.rotate_counter_clockwise(),
+    };
+    if connected.to_block_direction() != direction {
+        return state_id;
+    }
+    props.to_state_id(neighbor_block)
+}
+
 /// Trapped chests have the same behavior as wooden chests but also emit redstone power based on viewer count.
 #[pumpkin_block("minecraft:trapped_chest")]
 pub struct TrappedChestBlock;
