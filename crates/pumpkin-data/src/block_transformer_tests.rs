@@ -1,3 +1,4 @@
+use crate::block_properties::{Axis, DoorHinge, DoubleBlockHalf, Facing, Property};
 use crate::block_transformer::{AXE, DropStrategy, HOE, SHOVEL};
 use crate::item::Item;
 use crate::sound::Sound;
@@ -22,17 +23,15 @@ fn world_of(
 
 fn property(block: &Block, state: crate::BlockStateId, name: &str) -> Option<&'static str> {
     block
-        .properties(state)?
-        .to_props()
-        .into_iter()
-        .find(|(key, _)| *key == name)
-        .map(|(_, value)| value)
+        .property_values(state)
+        .find(|property| property.key_str() == name)
+        .map(|property| property.value_str())
 }
 
 #[test]
 fn axe_strips_oak_log_and_keeps_axis() {
     let state = Block::OAK_LOG
-        .from_properties(&[("axis", "x")])
+        .from_properties(&[Property::Axis(Axis::X)])
         .to_state_id(&Block::OAK_LOG);
     let result = AXE
         .transform(
@@ -92,11 +91,11 @@ fn axe_scrapes_one_oxidation_stage_and_wax() {
 fn axe_scrapes_copper_door_and_keeps_half() {
     let state = Block::EXPOSED_COPPER_DOOR
         .from_properties(&[
-            ("facing", "west"),
-            ("half", "upper"),
-            ("hinge", "right"),
-            ("open", "true"),
-            ("powered", "false"),
+            Property::Facing(Facing::West),
+            Property::DoubleBlockHalf(DoubleBlockHalf::Upper),
+            Property::Hinge(DoorHinge::Right),
+            Property::Open(true),
+            Property::Powered(false),
         ])
         .to_state_id(&Block::EXPOSED_COPPER_DOOR);
     let result = AXE
