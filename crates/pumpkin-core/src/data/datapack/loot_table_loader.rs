@@ -1,226 +1,12 @@
-use std::collections::HashMap;
-use std::fs;
-use std::path::Path;
-use std::sync::Arc;
+use pumpkin_util::loot_table::DynamicLootTable;
+use pumpkin_util::loot_table::parser::parse_loot_table_with_predicates;
+use std::{collections::HashMap, fs, path::Path, sync::Arc};
 
-use pumpkin_util::loot_table::{
-    DynamicLootCondition, DynamicLootEntry, DynamicLootPool, DynamicLootTable, LootBonusFormula,
-};
-use serde_json::Value;
-
-/// Parses an entire loot table JSON string into a [`DynamicLootTable`].
 #[must_use]
-pub fn parse_loot_table(json_content: &str) -> Option<DynamicLootTable> {
-    let root: Value = serde_json::from_str(json_content).ok()?;
-    let pools_val = root.get("pools").and_then(Value::as_array)?;
-
-    let pools = pools_val.iter().map(parse_pool).collect();
-
-    Some(DynamicLootTable { pools })
-}
-
-fn parse_pool(val: &Value) -> DynamicLootPool {
-    let (min_rolls, max_rolls) = val.get("rolls").map_or((1, 1), parse_rolls);
-
-    let mut entries = Vec::new();
-    let mut empty_weight = 0;
-
-    if let Some(entries_val) = val.get("entries").and_then(Value::as_array) {
-        for entry_val in entries_val {
-            parse_entry(entry_val, &mut entries, &mut empty_weight);
-        }
-    }
-
-    let condition = combine_conditions(attached_conditions(val));
-
-    DynamicLootPool {
-        entries,
-        min_rolls,
-        max_rolls,
-        empty_weight,
-        condition,
-    }
-}
-
-fn parse_rolls(val: &Value) -> (i32, i32) {
-    if let Some(n) = val.as_i64() {
-        let r = n as i32;
-        return (r, r);
-    }
-    if let Some(f) = val.as_f64() {
-        let r = f as i32;
-        return (r, r);
-    }
-    if let Some(obj) = val.as_object() {
-        if let (Some(min), Some(max)) = (obj.get("min"), obj.get("max")) {
-            let min_r = min
-                .as_i64()
-                .or_else(|| min.as_f64().map(|f| f as i64))
-                .unwrap_or(1) as i32;
-            let max_r = max
-                .as_i64()
-                .or_else(|| max.as_f64().map(|f| f as i64))
-                .unwrap_or(min_r as i64) as i32;
-            return (min_r, max_r);
-        }
-        if let Some(value) = obj.get("value") {
-            let r = value
-                .as_i64()
-                .or_else(|| value.as_f64().map(|f| f as i64))
-                .unwrap_or(1) as i32;
-            return (r, r);
-        }
-        if let Some(n) = obj.get("n").and_then(Value::as_i64) {
-            return (0, n as i32);
-        }
-    }
-    (1, 1)
-}
-
-fn parse_entry(val: &Value, pool_entries: &mut Vec<DynamicLootEntry>, empty_weight: &mut i32) {
-    let entry_type = val
-        .get("type")
-        .and_then(Value::as_str)
-        .unwrap_or("minecraft:item");
-    let entry_type = entry_type.strip_prefix("minecraft:").unwrap_or(entry_type);
-    let weight = val.get("weight").and_then(Value::as_i64).unwrap_or(1) as i32;
-
-    match entry_type {
-        "empty" => {
-            *empty_weight += weight;
-        }
-        "item" | "tag" => {
-            if let Some(name) = val.get("name").and_then(Value::as_str) {
-                let (min_count, max_count, bonus_formula) =
-                    val.get("functions").map_or((1, 1, None), parse_functions);
-                let condition = combine_conditions(attached_conditions(val));
-
-                pool_entries.push(DynamicLootEntry {
-                    item: name.to_string(),
-                    weight,
-                    min_count,
-                    max_count,
-                    condition,
-                    bonus_formula,
-                });
-            }
-        }
-        "alternatives" | "group" | "sequence" => {
-            if let Some(children) = val.get("children").and_then(Value::as_array) {
-                for child in children {
-                    parse_entry(child, pool_entries, empty_weight);
-                }
-            }
-        }
-        _ => {}
-    }
-}
-
-fn parse_functions(val: &Value) -> (i32, i32, Option<LootBonusFormula>) {
-    let mut min_count = 1;
-    let mut max_count = 1;
-    let mut bonus_formula = None;
-
-    let Some(functions) = val.as_array() else {
-        return (min_count, max_count, bonus_formula);
-    };
-
-    for func in functions {
-        let func_type = func
-            .get("function")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        let func_type = func_type.strip_prefix("minecraft:").unwrap_or(func_type);
-
-        match func_type {
-            "set_count" => {
-                if let Some(count) = func.get("count") {
-                    let (min_c, max_c) = parse_rolls(count);
-                    min_count = min_c;
-                    max_count = max_c;
-                }
-            }
-            "apply_bonus" => {
-                if let Some(formula) = func.get("formula").and_then(Value::as_str) {
-                    let formula_clean = formula.strip_prefix("minecraft:").unwrap_or(formula);
-                    match formula_clean {
-                        "ore_drops" => {
-                            bonus_formula = Some(LootBonusFormula::OreDrops);
-                        }
-                        "uniform_bonus_count" => {
-                            let multiplier = func
-                                .get("parameters")
-                                .and_then(|p| p.get("bonusMultiplier"))
-                                .and_then(Value::as_i64)
-                                .unwrap_or(1) as i32;
-                            bonus_formula = Some(LootBonusFormula::UniformBonusCount(multiplier));
-                        }
-                        "binomial_with_bonus_count" => {
-                            let extra = func
-                                .get("parameters")
-                                .and_then(|p| p.get("extra"))
-                                .and_then(Value::as_i64)
-                                .unwrap_or(0) as i32;
-                            let probability =
-                                func.get("parameters")
-                                    .and_then(|p| p.get("probability"))
-                                    .and_then(Value::as_f64)
-                                    .unwrap_or(0.0) as f32;
-                            bonus_formula = Some(LootBonusFormula::BinomialWithBonusCount {
-                                extra,
-                                probability,
-                            });
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            "looting_enchant" => {
-                let max_bonus = func.get("count").map_or(1, |c| {
-                    c.get("max")
-                        .and_then(Value::as_i64)
-                        .or_else(|| c.as_i64())
-                        .unwrap_or(1) as i32
-                });
-                bonus_formula = Some(LootBonusFormula::UniformBonusCount(max_bonus.max(1)));
-            }
-            _ => {}
-        }
-    }
-
-    (min_count, max_count, bonus_formula)
-}
-
-fn attached_conditions(val: &Value) -> Vec<DynamicLootCondition> {
-    let mut conditions = val
-        .get("conditions")
-        .map(parse_conditions)
-        .unwrap_or_default();
-    if let Some(single) = val.get("condition") {
-        conditions.push(parse_condition(single));
-    }
-    conditions
-}
-
-fn parse_conditions(val: &Value) -> Vec<DynamicLootCondition> {
-    let Some(arr) = val.as_array() else {
-        return Vec::new();
-    };
-    arr.iter().map(parse_condition).collect()
-}
-
-fn parse_condition(val: &Value) -> DynamicLootCondition {
-    super::predicate_loader::parse_loot_condition(val)
-}
-
-fn combine_conditions(conditions: Vec<DynamicLootCondition>) -> DynamicLootCondition {
-    if conditions.is_empty() {
-        DynamicLootCondition::None
-    } else if conditions.len() == 1 {
-        conditions.into_iter().next().unwrap_or_default()
-    } else {
-        DynamicLootCondition::AllOf(conditions)
-    }
+pub fn parse_loot_table(json: &str) -> Option<DynamicLootTable> {
+    parse_loot_table_with_predicates(json, &|name| {
+        pumpkin_data::loot_table::get_loot_predicate(name).cloned()
+    })
 }
 
 /// Loads all loot table JSON files from a directory recursively into `registry`.
@@ -262,8 +48,32 @@ fn load_loot_tables_recursive<S: std::hash::BuildHasher>(
             let stem_path = stem_path.replace('\\', "/");
             let loot_table_id = format!("{namespace}:{stem_path}");
 
-            if let Ok(content) = fs::read_to_string(&path)
-                && let Some(table) = parse_loot_table(&content)
+            if let Ok(content) = super::read_json_file(&path)
+                && let Some(table) = parse_loot_table_with_predicates(&content, &|name| {
+                    let id = pumpkin_util::identifier::Identifier::parse(name).ok()?;
+                    let (namespace, path) = (id.namespace(), id.path());
+                    if !Path::new(namespace)
+                        .components()
+                        .chain(Path::new(path).components())
+                        .all(|part| matches!(part, std::path::Component::Normal(_)))
+                    {
+                        return None;
+                    }
+                    let data_dir = base_dir.parent()?.parent()?;
+                    let file = data_dir
+                        .join(namespace)
+                        .join("predicate")
+                        .join(format!("{path}.json"));
+                    super::read_json_file(file)
+                        .ok()
+                        .and_then(|json| serde_json::from_str(&json).ok())
+                        .or_else(|| {
+                            pumpkin_data::loot_table::get_loot_predicate(&format!(
+                                "{namespace}:{path}"
+                            ))
+                            .cloned()
+                        })
+                })
             {
                 registry.insert(loot_table_id, Arc::new(table));
             }
@@ -274,7 +84,10 @@ fn load_loot_tables_recursive<S: std::hash::BuildHasher>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pumpkin_util::loot_table::{EnchantmentPredicate, ItemPredicate, NameEntry, NameSet};
+    use pumpkin_util::loot_table::{
+        DynamicLootCondition, DynamicLootEntryKind, LootBonusFormula, LootFunctionKind,
+        LootNumberProvider,
+    };
 
     #[test]
     fn parse_simple_loot_table() {
@@ -307,14 +120,21 @@ mod tests {
         let table = parse_loot_table(json).expect("valid loot table");
         assert_eq!(table.pools.len(), 1);
         let pool = &table.pools[0];
-        assert_eq!(pool.min_rolls, 2);
-        assert_eq!(pool.max_rolls, 2);
-        assert_eq!(pool.empty_weight, 10);
-        assert_eq!(pool.entries.len(), 1);
-        assert_eq!(pool.entries[0].item, "minecraft:diamond");
+        assert_eq!(pool.rolls, LootNumberProvider::Constant(2.0));
+        assert_eq!(pool.entries.len(), 2);
+        assert_eq!(pool.entries[1].weight, 10);
+        assert!(matches!(pool.entries[1].kind, DynamicLootEntryKind::Empty));
+        assert!(
+            matches!(&pool.entries[0].kind, DynamicLootEntryKind::Item(name) if name == "minecraft:diamond")
+        );
         assert_eq!(pool.entries[0].weight, 5);
-        assert_eq!(pool.entries[0].min_count, 1);
-        assert_eq!(pool.entries[0].max_count, 3);
+        assert!(matches!(
+            pool.entries[0].functions[0].kind,
+            LootFunctionKind::SetCount {
+                count: LootNumberProvider::Uniform { min: 1.0, max: 3.0 },
+                add: false
+            }
+        ));
     }
 
     #[test]
@@ -369,28 +189,26 @@ mod tests {
         let table = parse_loot_table(json).expect("valid block loot table");
         assert_eq!(table.pools.len(), 1);
         let pool = &table.pools[0];
-        assert_eq!(pool.entries.len(), 2);
-        assert_eq!(pool.entries[0].item, "minecraft:coal_ore");
-        assert_eq!(
-            pool.entries[0].condition,
-            DynamicLootCondition::MatchTool(ItemPredicate {
-                items: None,
-                enchantments: vec![EnchantmentPredicate {
-                    enchantments: NameSet {
-                        entries: vec![NameEntry::Id("minecraft:silk_touch".to_string())],
-                    },
-                    min_level: None,
-                    max_level: None,
-                }],
-            })
+        let DynamicLootEntryKind::Alternatives(children) = &pool.entries[0].kind else {
+            panic!("expected alternatives")
+        };
+        assert_eq!(children.len(), 2);
+        assert!(
+            matches!(&children[0].kind, DynamicLootEntryKind::Item(name) if name == "minecraft:coal_ore")
         );
-        assert_eq!(pool.entries[1].item, "minecraft:coal");
-        assert_eq!(
-            pool.entries[1].bonus_formula,
-            Some(LootBonusFormula::OreDrops)
+        assert!(matches!(
+            children[0].condition,
+            DynamicLootCondition::MatchTool(_)
+        ));
+        assert!(
+            matches!(&children[1].kind, DynamicLootEntryKind::Item(name) if name == "minecraft:coal")
         );
+        assert!(matches!(
+            children[1].functions[0].kind,
+            LootFunctionKind::ApplyBonus(LootBonusFormula::OreDrops)
+        ));
         assert_eq!(
-            pool.entries[1].condition,
+            children[1].condition,
             DynamicLootCondition::SurvivesExplosion
         );
     }
@@ -398,7 +216,14 @@ mod tests {
     #[test]
     fn directory_loading() {
         let temp = tempfile::tempdir().expect("tempdir");
-        let root = temp.path();
+        let root = temp.path().join("data/custom/loot_table");
+        let predicates = temp.path().join("data/custom/predicate");
+        fs::create_dir_all(&predicates).expect("create predicates");
+        fs::write(
+            predicates.join("disabled.json"),
+            r#"{"type":"minecraft:random_chance","chance":0}"#,
+        )
+        .expect("write predicate");
         let sub = root.join("blocks");
         fs::create_dir_all(&sub).expect("create dir");
 
@@ -406,6 +231,7 @@ mod tests {
             "pools": [
                 {
                     "rolls": 1,
+                    "condition": "custom:disabled",
                     "entries": [
                         {
                             "type": "minecraft:item",
@@ -418,39 +244,11 @@ mod tests {
         fs::write(sub.join("dirt.json"), table_json).expect("write json");
 
         let mut registry = HashMap::new();
-        let count = load_loot_tables_from_dir("custom", root, &mut registry);
+        let count = load_loot_tables_from_dir("custom", &root, &mut registry);
         assert_eq!(count, 1);
-        assert!(registry.contains_key("custom:blocks/dirt"));
-    }
-
-    #[test]
-    fn string_pool_condition_is_a_predicate_reference() {
-        let json = include_str!(
-            "../../../../../assets/datapack/data/minecraft/loot_table/blocks/white_stained_glass.json"
-        );
-        let table = parse_loot_table(json).expect("stained glass loot");
-        assert_eq!(
-            table.pools[0].condition,
-            DynamicLootCondition::Reference("minecraft:tool/can_silk_touch".to_string())
-        );
-    }
-
-    #[test]
-    fn reference_condition_object_keeps_the_predicate_id() {
-        let json = r#"{
-            "pools": [{
-                "rolls": 1,
-                "condition": {
-                    "condition": "minecraft:reference",
-                    "name": "tool/can_shear"
-                },
-                "entries": [{ "type": "minecraft:item", "name": "minecraft:dirt" }]
-            }]
-        }"#;
-        let table = parse_loot_table(json).expect("reference loot");
-        assert_eq!(
-            table.pools[0].condition,
-            DynamicLootCondition::Reference("minecraft:tool/can_shear".to_string())
-        );
+        assert!(matches!(
+            registry["custom:blocks/dirt"].pools[0].condition,
+            DynamicLootCondition::RandomChance { chance: 0.0 }
+        ));
     }
 }
