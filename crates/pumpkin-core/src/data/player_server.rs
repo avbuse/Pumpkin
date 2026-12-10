@@ -161,20 +161,22 @@ impl ServerPlayerData {
 
         let total_players = snapshots.len();
         let storage = Arc::clone(&self.storage);
-        let first_error = server.runtime.spawn_blocking(move || {
-            let mut first_error = None;
-            for (uuid, sequence, nbt) in snapshots {
-                if let Err(err) = storage.save_player_data_at(&uuid, sequence, nbt) {
-                    error!("Failed to save player data for {uuid}: {err}");
-                    if first_error.is_none() {
-                        first_error = Some(err);
+        let first_error = server
+            .runtime
+            .spawn_blocking(move || {
+                let mut first_error = None;
+                for (uuid, sequence, nbt) in snapshots {
+                    if let Err(err) = storage.save_player_data_at(&uuid, sequence, nbt) {
+                        error!("Failed to save player data for {uuid}: {err}");
+                        if first_error.is_none() {
+                            first_error = Some(err);
+                        }
                     }
                 }
-            }
-            first_error
-        })
-        .await
-        .unwrap_or_else(|error| Some(PlayerDataError::Io(io::Error::other(error))));
+                first_error
+            })
+            .await
+            .unwrap_or_else(|error| Some(PlayerDataError::Io(io::Error::other(error))));
 
         if let Some(err) = first_error {
             return Err(err);
