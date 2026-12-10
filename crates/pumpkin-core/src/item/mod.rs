@@ -89,7 +89,6 @@ pub trait ItemBehaviour: Send + Sync {
         false
     }
 
-
     fn on_stopped_using(&self, _stack: &ItemStack, _player: &Player) {}
 
     fn on_spear_jab(&self, _stack: &ItemStack, _player: &Player) {}

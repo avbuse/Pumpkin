@@ -113,7 +113,6 @@ impl ItemBehaviour for AxeItem {
         BlockActionResult::Pass
     }
 
-
     fn use_on_block_with_hand(
         &self,
         item: &mut ItemStack,
@@ -126,9 +125,7 @@ impl ItemBehaviour for AxeItem {
         hand: pumpkin_util::Hand,
     ) -> BlockActionResult {
         // Adventure mode clears mayBuild. A shield in the off hand raises instead of using the tool.
-        if !player.may_build()
-            || crate::item::items::blocking_item_use_intent(player, hand)
-        {
+        if !player.may_build() || crate::item::items::blocking_item_use_intent(player, hand) {
             return BlockActionResult::Pass;
         }
         self.use_on_block(item, player, location, face, cursor_pos, block, server)
