@@ -3096,7 +3096,7 @@ dependencies = [
 
 [[package]]
 name = "pumpkin-compat"
-version = "0.2.0+26.3-26.51"
+version = "0.2.2+26.3-26.70"
 dependencies = [
  "bytes",
  "pumpkin-data",
