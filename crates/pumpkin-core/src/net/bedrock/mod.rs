@@ -1470,7 +1470,7 @@ impl BedrockClient {
         self.await_tasks().await;
         player.remove().await;
         server.remove_player(player);
-        if let Err(error) = server.player_data_storage.handle_player_leave(player) {
+        if let Err(error) = server.player_data_storage.handle_player_leave(player).await {
             error!("Failed to save sub-client player data on disconnect: {error}");
         }
         if let Some(parent) = parent {

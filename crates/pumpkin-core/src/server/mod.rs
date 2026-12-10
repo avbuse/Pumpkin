@@ -1137,11 +1137,9 @@ impl Server {
         }
 
         let save_player = player.clone();
-        let server = self.clone();
-        self.runtime
-            .spawn_blocking(move || server.player_data_storage.handle_player_leave(&save_player))
+        self.player_data_storage
+            .handle_player_leave(&save_player)
             .await
-            .map_err(|error| format!("Failed to save simulated player: {error}"))?
             .map_err(|error| format!("Failed to save simulated player data: {error}"))?;
         self.advancement_manager
             .save_player(player)
