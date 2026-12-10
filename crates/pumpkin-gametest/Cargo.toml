@@ -23,7 +23,7 @@ pumpkin-config.workspace = true
 pumpkin-core = { path = "../pumpkin-core" }
 pumpkin-data = { workspace = true, features = ["item", "dimension"] }
 pumpkin-inventory.workspace = true
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time"] }
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "sync", "time"] }
 
 [lints]
 workspace = true
