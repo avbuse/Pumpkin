@@ -265,6 +265,7 @@ impl SimulatedPlayer {
                 cursor_pos,
                 block,
                 &server,
+                hand,
             );
             if should_try_block_placement(&item_result)
                 && let Some(placed_block) = Block::from_item_id(held.item.id)

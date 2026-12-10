@@ -10,7 +10,6 @@ use pumpkin_data::block_properties::{ChestLikeProperties, ChestType, HorizontalF
 use pumpkin_data::block_transformer::{get_unwaxed, get_waxed};
 use pumpkin_data::entity::EntityPose;
 use pumpkin_data::item_stack::ItemStack;
-use pumpkin_data::loot_table::get_loot_table;
 use pumpkin_data::sound::Sound;
 use pumpkin_data::tag::{self, Taggable};
 use pumpkin_data::{Block, BlockDirection, BlockId, translation};
@@ -728,42 +727,9 @@ impl BlockBehaviour for CopperChestBlock {
         false
     }
 
-    fn get_state_for_neighbor_update(
-        &self,
-        args: GetStateForNeighborUpdateArgs<'_>,
-    ) -> BlockStateId {
-        copper_chest_state_for_neighbor(args.state_id, args.direction, args.neighbor_state_id)
-    }
-
     fn should_changed_state_keep_block_entity(&self, old_block: &Block) -> bool {
         old_block.has_tag(&tag::Block::MINECRAFT_COPPER_CHESTS)
     }
-}
-
-/// The block a connected copper chest becomes when the neighbour copper chest changes.
-///
-/// The neighbour's block is copied onto this half, and this half keeps its own facing,
-/// type, and waterlogged value. A single chest, or a neighbour that is not the connected
-/// side, stays as it is.
-fn copper_chest_state_for_neighbor(
-    state_id: BlockStateId,
-    direction: BlockDirection,
-    neighbor_state_id: BlockStateId,
-) -> BlockStateId {
-    let neighbor_block = Block::from_state_id(neighbor_state_id);
-    if !neighbor_block.has_tag(&tag::Block::MINECRAFT_COPPER_CHESTS) {
-        return state_id;
-    }
-    let props = ChestLikeProperties::from_state_id(state_id);
-    let connected = match props.r#type {
-        ChestType::Single => return state_id,
-        ChestType::Left => props.facing.rotate_clockwise(),
-        ChestType::Right => props.facing.rotate_counter_clockwise(),
-    };
-    if connected.to_block_direction() != direction {
-        return state_id;
-    }
-    props.to_state_id(neighbor_block)
 }
 
 /// Trapped chests have the same behavior as wooden chests but also emit redstone power based on viewer count.
