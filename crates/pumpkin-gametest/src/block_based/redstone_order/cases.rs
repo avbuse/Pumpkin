@@ -1239,11 +1239,7 @@ const CASES: &[RedstoneOrderCase] = &[
         lane: RedstoneLane::Repeater,
         build: repeater_four_tick_delay,
         expect: Expectation::samples(REPEATER_DELAY),
-        // A delay of N is stored at slot `offset + N`, and the next step consumes
-        // slot `offset`, so it runs on step N + 1. Vanilla runs it on step N.
-        // The same miss is on the comparator, observer, and dispenser rows.
-        // Dust does not schedule ticks. A-38 and A-41 own the fix.
-        ignored: Some("repeater still unpowered at tick 8; it powers on tick 9"),
+        ignored: None,
     },
     RedstoneOrderCase {
         id: "repeater_blocks_backward_signal",
@@ -1264,7 +1260,7 @@ const CASES: &[RedstoneOrderCase] = &[
         lane: RedstoneLane::Comparator,
         build: comparator_compare,
         expect: Expectation::samples(COMPARATOR_ON),
-        ignored: Some("comparator still unpowered at tick 2; it powers on tick 3"),
+        ignored: None,
     },
     RedstoneOrderCase {
         id: "comparator_subtract",
@@ -1306,7 +1302,7 @@ const CASES: &[RedstoneOrderCase] = &[
         lane: RedstoneLane::Observer,
         build: observer_pulse_lasts_one_redstone_tick,
         expect: Expectation::samples(OBSERVER_PULSE),
-        ignored: Some("observer still dark at tick 2; it powers on tick 3"),
+        ignored: None,
     },
     RedstoneOrderCase {
         id: "dispenser_empty_places_nothing",
@@ -1320,7 +1316,7 @@ const CASES: &[RedstoneOrderCase] = &[
         lane: RedstoneLane::Dispenser,
         build: dispenser_water_bucket_places_source,
         expect: Expectation::samples(DISPENSER_WATER).with_entities(DISPENSER_WATER_ENTITIES),
-        ignored: Some("dispenser front still air at tick 4; water appears on tick 5"),
+        ignored: None,
     },
 ];
 
