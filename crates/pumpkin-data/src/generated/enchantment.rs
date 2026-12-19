@@ -8,10 +8,100 @@ use crate::tag::Enchantment as EnchantmentTag;
 use crate::tag::EntityType as EntityTypeTag;
 use crate::tag::Item as ItemTag;
 use crate::tag::{RegistryKey, Tag, Taggable};
+use pumpkin_util::loot_table::{LootCondition, LootEntityTarget, LootPredicateValue};
 use pumpkin_util::text::TextComponent;
 use pumpkin_util::text::color::NamedColor;
 use std::hash::{Hash, Hasher};
 use std::slice::Iter;
+static LOOT_PREDICATE_0: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(|| {
+    LootPredicateValue::Object(
+        [(
+            "minecraft:entity_type".to_owned(),
+            LootPredicateValue::String("#minecraft:sensitive_to_bane_of_arthropods".to_owned()),
+        )]
+        .into_iter()
+        .collect(),
+    )
+});
+static LOOT_PREDICATE_1: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(|| {
+    LootPredicateValue::Object(
+        [("is_direct".to_owned(), LootPredicateValue::Bool(true))]
+            .into_iter()
+            .collect(),
+    )
+});
+static LOOT_PREDICATE_2: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(|| {
+    LootPredicateValue::Object(
+        [(
+            "minecraft:location".to_owned(),
+            LootPredicateValue::Object(
+                [("can_see_sky".to_owned(), LootPredicateValue::Bool(true))]
+                    .into_iter()
+                    .collect(),
+            ),
+        )]
+        .into_iter()
+        .collect(),
+    )
+});
+static LOOT_PREDICATE_3: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(|| {
+    LootPredicateValue::Object(
+        [(
+            "minecraft:entity_type".to_owned(),
+            LootPredicateValue::String("minecraft:trident".to_owned()),
+        )]
+        .into_iter()
+        .collect(),
+    )
+});
+static LOOT_PREDICATE_4: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(|| {
+    LootPredicateValue::Object(
+        [("is_direct".to_owned(), LootPredicateValue::Bool(true))]
+            .into_iter()
+            .collect(),
+    )
+});
+static LOOT_PREDICATE_5: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(|| {
+    LootPredicateValue::Object(
+        [(
+            "minecraft:entity_type".to_owned(),
+            LootPredicateValue::String("minecraft:player".to_owned()),
+        )]
+        .into_iter()
+        .collect(),
+    )
+});
+static LOOT_PREDICATE_6: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(|| {
+    LootPredicateValue::Object(
+        [
+            (
+                "minecraft:flags".to_owned(),
+                LootPredicateValue::Object(
+                    [("is_flying".to_owned(), LootPredicateValue::Bool(false))]
+                        .into_iter()
+                        .collect(),
+                ),
+            ),
+            (
+                "minecraft:movement".to_owned(),
+                LootPredicateValue::Object(
+                    [(
+                        "fall_distance".to_owned(),
+                        LootPredicateValue::Object(
+                            [("min".to_owned(), LootPredicateValue::from(1.5f64))]
+                                .into_iter()
+                                .collect(),
+                        ),
+                    )]
+                    .into_iter()
+                    .collect(),
+                ),
+            ),
+        ]
+        .into_iter()
+        .collect(),
+    )
+});
 #[derive(Clone, Debug, PartialEq)]
 pub enum LevelBasedValue {
     Constant(f32),
@@ -74,11 +164,12 @@ pub enum EnchantmentTarget {
     DamagingEntity,
     Victim,
 }
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct TargetedConditionalEffect<T> {
     pub enchanted: Option<EnchantmentTarget>,
     pub affected: Option<EnchantmentTarget>,
     pub effect: T,
+    pub requirements: Option<LootCondition>,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConditionalEffect<T> {
@@ -97,6 +188,7 @@ pub enum ReplaceDiskPredicate {
     MatchingFluids {
         offset: pumpkin_util::math::vector3::Vector3<i32>,
         fluids: &'static [&'static str],
+        source_only: bool,
     },
     Unobstructed,
     AllOf(&'static [ReplaceDiskPredicate]),
@@ -323,15 +415,6 @@ impl EnchantmentValueEffect {
         }
     }
 }
-#[doc = r" One `minecraft:attributes` entry. The amount is evaluated at the"]
-#[doc = r" enchantment level and added while the item is in a matching slot."]
-#[derive(Clone, Debug, PartialEq)]
-pub struct EnchantmentAttributeEffect {
-    pub id: &'static str,
-    pub attribute: &'static Attributes,
-    pub operation: Operation,
-    pub amount: LevelBasedValue,
-}
 #[derive(Clone, Debug)]
 pub struct EnchantmentEffects {
     pub projectile_spawned: &'static [ConditionalEffect<EnchantmentEntityEffect>],
@@ -357,9 +440,19 @@ pub struct EnchantmentEffects {
     pub trident_spin_attack_strength: Option<EnchantmentValueEffect>,
     pub crossbow_charge_time: Option<EnchantmentValueEffect>,
     pub location_changed: &'static [ConditionalEffect<EnchantmentEntityEffect>],
+    #[doc = r" Attribute modifiers while the item is in one of the enchantment's slots."]
+    pub attributes: &'static [EnchantmentAttributeEffect],
     pub prevent_armor_change: bool,
     pub prevent_equipment_drop: bool,
-    pub attributes: &'static [EnchantmentAttributeEffect],
+}
+#[doc = r" Vanilla `EnchantmentAttributeEffect`: a modifier whose amount depends on the level."]
+#[derive(Clone, Debug)]
+pub struct EnchantmentAttributeEffect {
+    pub attribute: &'static Attributes,
+    #[doc = r" Gets a `/<slot>` suffix per equipment slot, like vanilla's `idForSlot`."]
+    pub id: &'static str,
+    pub amount: LevelBasedValue,
+    pub operation: Operation,
 }
 pub struct Enchantment {
     pub id: u8,
@@ -519,17 +612,17 @@ impl Enchantment {
             trident_spin_attack_strength: None,
             crossbow_charge_time: None,
             location_changed: &[],
-            prevent_armor_change: false,
-            prevent_equipment_drop: false,
             attributes: &[EnchantmentAttributeEffect {
-                id: "minecraft:enchantment.aqua_affinity",
                 attribute: &Attributes::SUBMERGED_MINING_SPEED,
-                operation: Operation::AddMultipliedTotal,
+                id: "minecraft:enchantment.aqua_affinity",
                 amount: LevelBasedValue::Linear {
                     base: 4f32,
                     per_level_above_first: 4f32,
                 },
+                operation: Operation::AddMultipliedTotal,
             }],
+            prevent_armor_change: false,
+            prevent_equipment_drop: false,
         },
     };
     pub const BANE_OF_ARTHROPODS: Self = Self {
@@ -567,6 +660,13 @@ impl Enchantment {
                     min_amplifier: LevelBasedValue::Constant(3f32),
                     max_amplifier: LevelBasedValue::Constant(3f32),
                 },
+                requirements: Some(LootCondition::AllOf(&[
+                    LootCondition::EntityProperties {
+                        target: LootEntityTarget::This,
+                        predicate: &LOOT_PREDICATE_0,
+                    },
+                    LootCondition::DamageSourceProperties(&LOOT_PREDICATE_1),
+                ])),
             }],
             projectile_count: &[],
             projectile_spread: &[],
@@ -594,9 +694,9 @@ impl Enchantment {
             trident_spin_attack_strength: None,
             crossbow_charge_time: None,
             location_changed: &[],
+            attributes: &[],
             prevent_armor_change: false,
             prevent_equipment_drop: false,
-            attributes: &[],
         },
     };
     pub const BINDING_CURSE: Self = Self {
@@ -643,9 +743,9 @@ impl Enchantment {
             trident_spin_attack_strength: None,
             crossbow_charge_time: None,
             location_changed: &[],
+            attributes: &[],
             prevent_armor_change: true,
             prevent_equipment_drop: false,
-            attributes: &[],
         },
     };
     pub const BLAST_PROTECTION: Self = Self {
@@ -697,17 +797,17 @@ impl Enchantment {
             trident_spin_attack_strength: None,
             crossbow_charge_time: None,
             location_changed: &[],
-            prevent_armor_change: false,
-            prevent_equipment_drop: false,
             attributes: &[EnchantmentAttributeEffect {
-                id: "minecraft:enchantment.blast_protection",
                 attribute: &Attributes::EXPLOSION_KNOCKBACK_RESISTANCE,
-                operation: Operation::AddValue,
+                id: "minecraft:enchantment.blast_protection",
                 amount: LevelBasedValue::Linear {
                     base: 0.15f32,
                     per_level_above_first: 0.15f32,
                 },
+                operation: Operation::AddValue,
             }],
+            prevent_armor_change: false,
+            prevent_equipment_drop: false,
         },
     };
     pub const BREACH: Self = Self {
@@ -759,9 +859,9 @@ impl Enchantment {
             trident_spin_attack_strength: None,
             crossbow_charge_time: None,
             location_changed: &[],
+            attributes: &[],
             prevent_armor_change: false,
             prevent_equipment_drop: false,
-            attributes: &[],
         },
     };
     pub const CHANNELING: Self = Self {
@@ -798,6 +898,20 @@ impl Enchantment {
                         sound: "minecraft:item.trident.thunder",
                     },
                 ]),
+                requirements: Some(LootCondition::AllOf(&[
+                    LootCondition::WeatherCheck {
+                        raining: None,
+                        thundering: Some(true),
+                    },
+                    LootCondition::EntityProperties {
+                        target: LootEntityTarget::This,
+                        predicate: &LOOT_PREDICATE_2,
+                    },
+                    LootCondition::EntityProperties {
+                        target: LootEntityTarget::DirectAttacker,
+                        predicate: &LOOT_PREDICATE_3,
+                    },
+                ])),
             }],
             projectile_count: &[],
             projectile_spread: &[],
@@ -830,9 +944,9 @@ impl Enchantment {
             trident_spin_attack_strength: None,
             crossbow_charge_time: None,
             location_changed: &[],
+            attributes: &[],
             prevent_armor_change: false,
             prevent_equipment_drop: false,
-            attributes: &[],
         },
     };
     pub const DENSITY: Self = Self {
@@ -884,9 +998,9 @@ impl Enchantment {
             trident_spin_attack_strength: None,
             crossbow_charge_time: None,
             location_changed: &[],
+            attributes: &[],
             prevent_armor_change: false,
             prevent_equipment_drop: false,
-            attributes: &[],
         },
     };
     pub const DEPTH_STRIDER: Self = Self {
@@ -933,17 +1047,17 @@ impl Enchantment {
             trident_spin_attack_strength: None,
             crossbow_charge_time: None,
             location_changed: &[],
-            prevent_armor_change: false,
-            prevent_equipment_drop: false,
             attributes: &[EnchantmentAttributeEffect {
-                id: "minecraft:enchantment.depth_strider",
                 attribute: &Attributes::WATER_MOVEMENT_EFFICIENCY,
-                operation: Operation::AddValue,
+                id: "minecraft:enchantment.depth_strider",
                 amount: LevelBasedValue::Linear {
                     base: 0.33333334f32,
                     per_level_above_first: 0.33333334f32,
                 },
+                operation: Operation::AddValue,
             }],
+            prevent_armor_change: false,
+            prevent_equipment_drop: false,
         },
     };
     pub const EFFICIENCY: Self = Self {
@@ -990,14 +1104,14 @@ impl Enchantment {
             trident_spin_attack_strength: None,
             crossbow_charge_time: None,
             location_changed: &[],
+            attributes: &[EnchantmentAttributeEffect {
+                attribute: &Attributes::MINING_EFFICIENCY,
+                id: "minecraft:enchantment.efficiency",
+                amount: LevelBasedValue::LevelsSquared { added: 1f32 },
+                operation: Operation::AddValue,
+            }],
             prevent_armor_change: false,
             prevent_equipment_drop: false,
-            attributes: &[EnchantmentAttributeEffect {
-                id: "minecraft:enchantment.efficiency",
-                attribute: &Attributes::MINING_EFFICIENCY,
-                operation: Operation::AddValue,
-                amount: LevelBasedValue::LevelsSquared { added: 1f32 },
-            }],
         },
     };
     pub const FEATHER_FALLING: Self = Self {
@@ -1049,9 +1163,9 @@ impl Enchantment {
             trident_spin_attack_strength: None,
             crossbow_charge_time: None,
             location_changed: &[],
+            attributes: &[],
             prevent_armor_change: false,
             prevent_equipment_drop: false,
-            attributes: &[],
         },
     };
     pub const FIRE_ASPECT: Self = Self {
@@ -1085,6 +1199,7 @@ impl Enchantment {
                         per_level_above_first: 4f32,
                     },
                 },
+                requirements: Some(LootCondition::DamageSourceProperties(&LOOT_PREDICATE_4)),
             }],
             projectile_count: &[],
             projectile_spread: &[],
@@ -1107,9 +1222,9 @@ impl Enchantment {
             trident_spin_attack_strength: None,
             crossbow_charge_time: None,
             location_changed: &[],
+            attributes: &[],
             prevent_armor_change: false,
             prevent_equipment_drop: false,
-            attributes: &[],
         },
     };
     pub const FIRE_PROTECTION: Self = Self {
@@ -1161,17 +1276,17 @@ impl Enchantment {
             trident_spin_attack_strength: None,
             crossbow_charge_time: None,
             location_changed: &[],
-            prevent_armor_change: false,
-            prevent_equipment_drop: false,
             attributes: &[EnchantmentAttributeEffect {
-                id: "minecraft:enchantment.fire_protection",
                 attribute: &Attributes::BURNING_TIME,
-                operation: Operation::AddMultipliedBase,
+                id: "minecraft:enchantment.fire_protection",
                 amount: LevelBasedValue::Linear {
                     base: -0.15f32,
                     per_level_above_first: -0.15f32,
                 },
+                operation: Operation::AddMultipliedBase,
             }],
+            prevent_armor_change: false,
+            prevent_equipment_drop: false,
         },
     };
     pub const FLAME: Self = Self {
@@ -1222,9 +1337,9 @@ impl Enchantment {
             trident_spin_attack_strength: None,
             crossbow_charge_time: None,
             location_changed: &[],
+            attributes: &[],
             prevent_armor_change: false,
             prevent_equipment_drop: false,
-            attributes: &[],
         },
     };
     pub const FORTUNE: Self = Self {
@@ -1271,9 +1386,9 @@ impl Enchantment {
             trident_spin_attack_strength: None,
             crossbow_charge_time: None,
             location_changed: &[],
+            attributes: &[],
             prevent_armor_change: false,
             prevent_equipment_drop: false,
-            attributes: &[],
         },
     };
     pub const FROST_WALKER: Self = Self {
@@ -1345,16 +1460,17 @@ impl Enchantment {
                         ReplaceDiskPredicate::MatchingFluids {
                             offset: pumpkin_util::math::vector3::Vector3::new(0i32, 0i32, 0i32),
                             fluids: &["minecraft:water"],
+                            source_only: true,
                         },
                         ReplaceDiskPredicate::Unobstructed,
                     ])),
-                    block_state: crate::Block::AIR.default_state,
+                    block_state: crate::Block::FROSTED_ICE.default_state,
                     trigger_game_event: Some(crate::game_event::GameEvent::BlockPlace),
                 },
             }],
+            attributes: &[],
             prevent_armor_change: false,
             prevent_equipment_drop: false,
-            attributes: &[],
         },
     };
     pub const IMPALING: Self = Self {
@@ -1406,9 +1522,9 @@ impl Enchantment {
             trident_spin_attack_strength: None,
             crossbow_charge_time: None,
             location_changed: &[],
+            attributes: &[],
             prevent_armor_change: false,
             prevent_equipment_drop: false,
-            attributes: &[],
         },
     };
     pub const INFINITY: Self = Self {
@@ -1457,9 +1573,9 @@ impl Enchantment {
             trident_spin_attack_strength: None,
             crossbow_charge_time: None,
             location_changed: &[],
+            attributes: &[],
             prevent_armor_change: false,
             prevent_equipment_drop: false,
-            attributes: &[],
         },
     };
     pub const KNOCKBACK: Self = Self {
@@ -1511,9 +1627,9 @@ impl Enchantment {
             trident_spin_attack_strength: None,
             crossbow_charge_time: None,
             location_changed: &[],
+            attributes: &[],
             prevent_armor_change: false,
             prevent_equipment_drop: false,
-            attributes: &[],
         },
     };
     pub const LOOTING: Self = Self {
@@ -1556,6 +1672,10 @@ impl Enchantment {
                     base: 0.01f32,
                     per_level_above_first: 0.01f32,
                 }),
+                requirements: Some(LootCondition::EntityProperties {
+                    target: LootEntityTarget::Attacker,
+                    predicate: &LOOT_PREDICATE_5,
+                }),
             }],
             fishing_time_reduction: &[],
             fishing_luck_bonus: &[],
@@ -1567,9 +1687,9 @@ impl Enchantment {
             trident_spin_attack_strength: None,
             crossbow_charge_time: None,
             location_changed: &[],
+            attributes: &[],
             prevent_armor_change: false,
             prevent_equipment_drop: false,
-            attributes: &[],
         },
     };
     pub const LOYALTY: Self = Self {
@@ -1621,9 +1741,9 @@ impl Enchantment {
             trident_spin_attack_strength: None,
             crossbow_charge_time: None,
             location_changed: &[],
+            attributes: &[],
             prevent_armor_change: false,
             prevent_equipment_drop: false,
-            attributes: &[],
         },
     };
     pub const LUCK_OF_THE_SEA: Self = Self {
@@ -1675,9 +1795,9 @@ impl Enchantment {
             trident_spin_attack_strength: None,
             crossbow_charge_time: None,
             location_changed: &[],
+            attributes: &[],
             prevent_armor_change: false,
             prevent_equipment_drop: false,
-            attributes: &[],
         },
     };
     pub const LUNGE: Self = Self {
@@ -1724,9 +1844,9 @@ impl Enchantment {
             trident_spin_attack_strength: None,
             crossbow_charge_time: None,
             location_changed: &[],
+            attributes: &[],
             prevent_armor_change: false,
             prevent_equipment_drop: false,
-            attributes: &[],
         },
     };
     pub const LURE: Self = Self {
@@ -1778,9 +1898,9 @@ impl Enchantment {
             trident_spin_attack_strength: None,
             crossbow_charge_time: None,
             location_changed: &[],
+            attributes: &[],
             prevent_armor_change: false,
             prevent_equipment_drop: false,
-            attributes: &[],
         },
     };
     pub const MENDING: Self = Self {
@@ -1829,9 +1949,9 @@ impl Enchantment {
             trident_spin_attack_strength: None,
             crossbow_charge_time: None,
             location_changed: &[],
+            attributes: &[],
             prevent_armor_change: false,
             prevent_equipment_drop: false,
-            attributes: &[],
         },
     };
     pub const MULTISHOT: Self = Self {
@@ -1888,9 +2008,9 @@ impl Enchantment {
             trident_spin_attack_strength: None,
             crossbow_charge_time: None,
             location_changed: &[],
+            attributes: &[],
             prevent_armor_change: false,
             prevent_equipment_drop: false,
-            attributes: &[],
         },
     };
     pub const PIERCING: Self = Self {
@@ -1942,9 +2062,9 @@ impl Enchantment {
             trident_spin_attack_strength: None,
             crossbow_charge_time: None,
             location_changed: &[],
+            attributes: &[],
             prevent_armor_change: false,
             prevent_equipment_drop: false,
-            attributes: &[],
         },
     };
     pub const POWER: Self = Self {
@@ -1996,9 +2116,9 @@ impl Enchantment {
             trident_spin_attack_strength: None,
             crossbow_charge_time: None,
             location_changed: &[],
+            attributes: &[],
             prevent_armor_change: false,
             prevent_equipment_drop: false,
-            attributes: &[],
         },
     };
     pub const PROJECTILE_PROTECTION: Self = Self {
@@ -2050,9 +2170,9 @@ impl Enchantment {
             trident_spin_attack_strength: None,
             crossbow_charge_time: None,
             location_changed: &[],
+            attributes: &[],
             prevent_armor_change: false,
             prevent_equipment_drop: false,
-            attributes: &[],
         },
     };
     pub const PROTECTION: Self = Self {
@@ -2104,9 +2224,9 @@ impl Enchantment {
             trident_spin_attack_strength: None,
             crossbow_charge_time: None,
             location_changed: &[],
+            attributes: &[],
             prevent_armor_change: false,
             prevent_equipment_drop: false,
-            attributes: &[],
         },
     };
     pub const PUNCH: Self = Self {
@@ -2158,9 +2278,9 @@ impl Enchantment {
             trident_spin_attack_strength: None,
             crossbow_charge_time: None,
             location_changed: &[],
+            attributes: &[],
             prevent_armor_change: false,
             prevent_equipment_drop: false,
-            attributes: &[],
         },
     };
     pub const QUICK_CHARGE: Self = Self {
@@ -2213,9 +2333,9 @@ impl Enchantment {
                 per_level_above_first: -0.25f32,
             })),
             location_changed: &[],
+            attributes: &[],
             prevent_armor_change: false,
             prevent_equipment_drop: false,
-            attributes: &[],
         },
     };
     pub const RESPIRATION: Self = Self {
@@ -2262,17 +2382,17 @@ impl Enchantment {
             trident_spin_attack_strength: None,
             crossbow_charge_time: None,
             location_changed: &[],
-            prevent_armor_change: false,
-            prevent_equipment_drop: false,
             attributes: &[EnchantmentAttributeEffect {
-                id: "minecraft:enchantment.respiration",
                 attribute: &Attributes::OXYGEN_BONUS,
-                operation: Operation::AddValue,
+                id: "minecraft:enchantment.respiration",
                 amount: LevelBasedValue::Linear {
                     base: 1f32,
                     per_level_above_first: 1f32,
                 },
+                operation: Operation::AddValue,
             }],
+            prevent_armor_change: false,
+            prevent_equipment_drop: false,
         },
     };
     pub const RIPTIDE: Self = Self {
@@ -2324,9 +2444,9 @@ impl Enchantment {
             )),
             crossbow_charge_time: None,
             location_changed: &[],
+            attributes: &[],
             prevent_armor_change: false,
             prevent_equipment_drop: false,
-            attributes: &[],
         },
     };
     pub const SHARPNESS: Self = Self {
@@ -2378,9 +2498,9 @@ impl Enchantment {
             trident_spin_attack_strength: None,
             crossbow_charge_time: None,
             location_changed: &[],
+            attributes: &[],
             prevent_armor_change: false,
             prevent_equipment_drop: false,
-            attributes: &[],
         },
     };
     pub const SILK_TOUCH: Self = Self {
@@ -2429,9 +2549,9 @@ impl Enchantment {
             trident_spin_attack_strength: None,
             crossbow_charge_time: None,
             location_changed: &[],
+            attributes: &[],
             prevent_armor_change: false,
             prevent_equipment_drop: false,
-            attributes: &[],
         },
     };
     pub const SMITE: Self = Self {
@@ -2483,9 +2603,9 @@ impl Enchantment {
             trident_spin_attack_strength: None,
             crossbow_charge_time: None,
             location_changed: &[],
+            attributes: &[],
             prevent_armor_change: false,
             prevent_equipment_drop: false,
-            attributes: &[],
         },
     };
     pub const SOUL_SPEED: Self = Self {
@@ -2544,9 +2664,9 @@ impl Enchantment {
                     },
                 },
             ],
+            attributes: &[],
             prevent_armor_change: false,
             prevent_equipment_drop: false,
-            attributes: &[],
         },
     };
     pub const SWEEPING_EDGE: Self = Self {
@@ -2593,12 +2713,9 @@ impl Enchantment {
             trident_spin_attack_strength: None,
             crossbow_charge_time: None,
             location_changed: &[],
-            prevent_armor_change: false,
-            prevent_equipment_drop: false,
             attributes: &[EnchantmentAttributeEffect {
-                id: "minecraft:enchantment.sweeping_edge",
                 attribute: &Attributes::SWEEPING_DAMAGE_RATIO,
-                operation: Operation::AddValue,
+                id: "minecraft:enchantment.sweeping_edge",
                 amount: LevelBasedValue::Fraction {
                     numerator: &LevelBasedValue::Linear {
                         base: 1f32,
@@ -2609,7 +2726,10 @@ impl Enchantment {
                         per_level_above_first: 1f32,
                     },
                 },
+                operation: Operation::AddValue,
             }],
+            prevent_armor_change: false,
+            prevent_equipment_drop: false,
         },
     };
     pub const SWIFT_SNEAK: Self = Self {
@@ -2656,17 +2776,17 @@ impl Enchantment {
             trident_spin_attack_strength: None,
             crossbow_charge_time: None,
             location_changed: &[],
-            prevent_armor_change: false,
-            prevent_equipment_drop: false,
             attributes: &[EnchantmentAttributeEffect {
-                id: "minecraft:enchantment.swift_sneak",
                 attribute: &Attributes::SNEAKING_SPEED,
-                operation: Operation::AddValue,
+                id: "minecraft:enchantment.swift_sneak",
                 amount: LevelBasedValue::Linear {
                     base: 0.15f32,
                     per_level_above_first: 0.15f32,
                 },
+                operation: Operation::AddValue,
             }],
+            prevent_armor_change: false,
+            prevent_equipment_drop: false,
         },
     };
     pub const THORNS: Self = Self {
@@ -2704,6 +2824,10 @@ impl Enchantment {
                         amount: LevelBasedValue::Constant(2f32),
                     },
                 ]),
+                requirements: Some(LootCondition::RandomChanceWithEnchantmentLevel {
+                    base: 0.15f32,
+                    per_level_above_first: 0.15f32,
+                }),
             }],
             projectile_count: &[],
             projectile_spread: &[],
@@ -2726,9 +2850,9 @@ impl Enchantment {
             trident_spin_attack_strength: None,
             crossbow_charge_time: None,
             location_changed: &[],
+            attributes: &[],
             prevent_armor_change: false,
             prevent_equipment_drop: false,
-            attributes: &[],
         },
     };
     pub const UNBREAKING: Self = Self {
@@ -2800,9 +2924,9 @@ impl Enchantment {
             trident_spin_attack_strength: None,
             crossbow_charge_time: None,
             location_changed: &[],
+            attributes: &[],
             prevent_armor_change: false,
             prevent_equipment_drop: false,
-            attributes: &[],
         },
     };
     pub const VANISHING_CURSE: Self = Self {
@@ -2849,9 +2973,9 @@ impl Enchantment {
             trident_spin_attack_strength: None,
             crossbow_charge_time: None,
             location_changed: &[],
+            attributes: &[],
             prevent_armor_change: false,
             prevent_equipment_drop: true,
-            attributes: &[],
         },
     };
     pub const WIND_BURST: Self = Self {
@@ -2900,6 +3024,10 @@ impl Enchantment {
                     large_particle: Some(crate::particle::Particle::GustEmitterLarge),
                     sound: Some(crate::sound::Sound::EntityWindChargeWindBurst),
                 },
+                requirements: Some(LootCondition::EntityProperties {
+                    target: LootEntityTarget::DirectAttacker,
+                    predicate: &LOOT_PREDICATE_6,
+                }),
             }],
             projectile_count: &[],
             projectile_spread: &[],
@@ -2922,9 +3050,9 @@ impl Enchantment {
             trident_spin_attack_strength: None,
             crossbow_charge_time: None,
             location_changed: &[],
+            attributes: &[],
             prevent_armor_change: false,
             prevent_equipment_drop: false,
-            attributes: &[],
         },
     };
     pub fn from_name(name: &str) -> Option<&'static Self> {
