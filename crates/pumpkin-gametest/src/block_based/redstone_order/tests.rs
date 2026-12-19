@@ -67,13 +67,18 @@ impl PumpkinProbe {
         probe
     }
 
+    #[expect(
+        clippy::expect_used,
+        reason = "the fixture cannot run without an opened test world"
+    )]
     fn open_world(root: PathBuf) -> (Arc<World>, Arc<Level>) {
         let config = LevelConfig {
             lighting: LightingEngineConfig::Full,
             ..LevelConfig::default()
         };
         let dimension = Dimension::OVERWORLD.clone();
-        let level = Level::from_root_folder(&config, root, 1, dimension.clone());
+        let level =
+            Level::from_root_folder(&config, root, 1, dimension.clone()).expect("open test level");
         let level_info = Arc::new(ArcSwap::new(Arc::new(LevelData::default(Seed(1)))));
         let world = Arc::new(World::load(
             level.clone(),
@@ -87,13 +92,24 @@ impl PumpkinProbe {
     }
 
     fn preload_chunks(&self) {
+        let mut positions = Vec::new();
         for x in 0..=2 {
             for z in 0..=1 {
+                let pos = Vector2::new(x, z);
                 self.level
                     .loaded_chunks
-                    .insert(Vector2::new(x, z), ChunkData::empty_sync(x, z));
+                    .insert(pos, ChunkData::empty_sync(x, z));
+                positions.push(pos);
             }
         }
+        // 26.4 runs a synced block event only in an active chunk. The fixture has no
+        // player to mark those chunks, so it marks the preloaded ones itself.
+        *self
+            .world
+            .active_chunks
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            Arc::new(positions.into_iter().collect());
     }
 }
 

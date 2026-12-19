@@ -45,7 +45,7 @@ impl ServerPlayerData {
     /// # Returns
     ///
     /// A Result indicating success or the error that occurred.
-    pub async fn handle_player_leave(&self, player: &Arc<Player>) -> Result<(), PlayerDataError> {
+    pub fn handle_player_leave(&self, player: &Arc<Player>) -> Result<(), PlayerDataError> {
         player
             .player_screen_handler
             .lock()
@@ -53,7 +53,7 @@ impl ServerPlayerData {
             .on_closed(player.as_ref());
         player.on_handled_screen_closed();
 
-        if !self.storage.is_save_enabled() {
+        if !self.storage.is_save_enabled() || !player.client.should_persist_player_data() {
             return Ok(());
         }
 
@@ -68,11 +68,7 @@ impl ServerPlayerData {
 
         let mut nbt = NbtCompound::new();
         player.write_nbt(&mut nbt);
-
-        let storage = Arc::clone(&self.storage);
-        tokio::task::spawn_blocking(move || storage.save_player_data_at(&uuid, sequence, nbt))
-            .await
-            .unwrap_or_else(|error| Err(PlayerDataError::Io(io::Error::other(error))))
+        self.storage.save_player_data_at(&uuid, sequence, nbt)
     }
 
     /// Performs periodic maintenance tasks.
@@ -92,6 +88,9 @@ impl ServerPlayerData {
             let mut snapshots = Vec::new();
             for world in server.worlds.load().iter() {
                 for player in world.players.load().iter() {
+                    if !player.client.should_persist_player_data() {
+                        continue;
+                    }
                     let uuid = player.gameprofile.id;
                     if self.storage.player_has_left(&uuid) {
                         continue;
@@ -110,7 +109,9 @@ impl ServerPlayerData {
             }
 
             let storage = self.storage.clone();
-            rayon::spawn(move || {
+            // The tick runs on a simulation thread with no Tokio context, so use the
+            // server's runtime handle instead of `tokio::task::spawn_blocking`.
+            server.runtime.spawn_blocking(move || {
                 for (uuid, sequence, nbt) in snapshots {
                     if storage.player_has_left(&uuid) {
                         storage.finish_snapshot(&uuid);
@@ -134,6 +135,9 @@ impl ServerPlayerData {
 
         for world in server.worlds.load().iter() {
             for player in world.players.load().iter() {
+                if !player.client.should_persist_player_data() {
+                    continue;
+                }
                 let uuid = player.gameprofile.id;
                 if self.storage.player_has_left(&uuid) {
                     continue;
@@ -221,7 +225,7 @@ impl ServerPlayerData {
     ///
     /// A Result indicating success or the error that occurred.
     pub fn extract_data_and_save_player(&self, player: &Player) -> Result<(), PlayerDataError> {
-        if !self.storage.is_save_enabled() {
+        if !self.storage.is_save_enabled() || !player.client.should_persist_player_data() {
             return Ok(());
         }
 
