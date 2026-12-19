@@ -1,6 +1,6 @@
 //! Headless Java Edition client built on Pumpkin's own packet codecs.
 //!
-//! Azalea targets protocol 776 (26.2). This server speaks 777 (26.3), so the
+//! Azalea targets protocol 776 (26.2). This server speaks 778 (26.4), so the
 //! harness uses `pumpkin-protocol` and stays on the same packet ids as the
 //! server under test.
 
@@ -13,7 +13,8 @@ use pumpkin_data::packet::clientbound::config::{
     DISCONNECT as CONFIG_DISCONNECT, FINISH_CONFIGURATION, REGISTRY_DATA, SELECT_KNOWN_PACKS,
 };
 use pumpkin_data::packet::clientbound::login::{
-    ENCRYPTION_REQUEST, LOGIN_COMPRESSION, LOGIN_DISCONNECT, LOGIN_FINISHED,
+    KEY as ENCRYPTION_REQUEST, LOGIN_DISCONNECT, LOGIN_FINISHED,
+    SETUP_COMPRESSION as LOGIN_COMPRESSION,
 };
 use pumpkin_data::packet::clientbound::play::{
     BLOCK_UPDATE, CHUNK_BATCH_FINISHED, DISCONNECT as PLAY_DISCONNECT,
