@@ -98,7 +98,7 @@ impl HungerManager {
             player.send_health();
         }
         if heal_amount > 0.0 {
-            player.heal(heal_amount);
+            player.heal_naturally(heal_amount);
         }
         if damage_amount > 0.0 {
             player
@@ -127,7 +127,8 @@ impl HungerManager {
     /// Add hunger manually
     pub fn add_hunger(&self, hunger: u8) {
         let current = self.level.load();
-        self.level.store((current + hunger).min(MAX_FOOD));
+        self.level
+            .store(current.saturating_add(hunger).min(MAX_FOOD));
     }
 
     /// Add saturation manually
@@ -203,7 +204,7 @@ impl NBTStorageInit for HungerManager {}
 
 #[cfg(test)]
 mod tests {
-    use super::HungerManager;
+    use super::{HungerManager, MAX_FOOD};
     use crate::entity::NBTStorage;
     use pumpkin_nbt::compound::NbtCompound;
 
@@ -243,5 +244,13 @@ mod tests {
         assert_eq!(hunger.level.load(), 4);
         assert_eq!(hunger.saturation.load(), 0.0);
         assert_eq!(hunger.exhaustion.load(), 0.0);
+    }
+
+    #[test]
+    fn saturation_amplifier_255_at_full_food_stays_at_max() {
+        // Vanilla `FoodData.add` clamps `food + foodLevel` in int, so it cannot wrap.
+        let hunger = HungerManager::default();
+        hunger.add_hunger(u8::MAX);
+        assert_eq!(hunger.level.load(), MAX_FOOD);
     }
 }
