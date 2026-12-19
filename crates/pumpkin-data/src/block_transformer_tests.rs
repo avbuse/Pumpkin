@@ -3,7 +3,7 @@ use crate::item::Item;
 use crate::sound::Sound;
 use crate::tag::Item as ItemTag;
 use crate::world::WorldEvent;
-use crate::{Block, BlockDirection};
+use crate::{Block, BlockDirection, Property};
 
 fn world_of(
     clicked: &'static Block,
@@ -25,14 +25,21 @@ fn property(block: &Block, state: crate::BlockStateId, name: &str) -> Option<&'s
         .properties(state)?
         .to_props()
         .into_iter()
-        .find(|(key, _)| *key == name)
-        .map(|(_, value)| value)
+        .find(|prop| prop.key().to_str() == name)
+        .map(Property::value_str)
+}
+
+fn props(pairs: &[(&str, &str)]) -> Vec<Property> {
+    pairs
+        .iter()
+        .map(|(key, value)| Property::from_str_pair(key, value).expect("known block property"))
+        .collect()
 }
 
 #[test]
 fn axe_strips_oak_log_and_keeps_axis() {
     let state = Block::OAK_LOG
-        .from_properties(&[("axis", "x")])
+        .from_properties(&props(&[("axis", "x")]))
         .to_state_id(&Block::OAK_LOG);
     let result = AXE
         .transform(
@@ -91,13 +98,13 @@ fn axe_scrapes_one_oxidation_stage_and_wax() {
 #[test]
 fn axe_scrapes_copper_door_and_keeps_half() {
     let state = Block::EXPOSED_COPPER_DOOR
-        .from_properties(&[
+        .from_properties(&props(&[
             ("facing", "west"),
             ("half", "upper"),
             ("hinge", "right"),
             ("open", "true"),
             ("powered", "false"),
-        ])
+        ]))
         .to_state_id(&Block::EXPOSED_COPPER_DOOR);
     let result = AXE
         .transform(
